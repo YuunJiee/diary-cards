@@ -186,6 +186,8 @@ function tappable(parent: HTMLElement, cls: string, onClick: () => void): HTMLDi
 	el.tabIndex = 0;
 	el.addEventListener("click", onClick);
 	el.addEventListener("keydown", (ev) => {
+		// 裡面的按鈕（例如刪除照片）自己處理按鍵
+		if (ev.target !== el) return;
 		if (ev.key === "Enter" || ev.key === " ") {
 			ev.preventDefault();
 			onClick();
@@ -279,7 +281,11 @@ async function prepareImage(file: File, max = 2048): Promise<DraftPhoto> {
 		const canvas = createEl("canvas");
 		canvas.width = Math.round(bmp.width * scale);
 		canvas.height = Math.round(bmp.height * scale);
-		canvas.getContext("2d")!.drawImage(bmp, 0, 0, canvas.width, canvas.height);
+		const ctx = canvas.getContext("2d")!;
+		// JPEG 沒有透明色，不先填白的話透明處會變黑
+		ctx.fillStyle = "#fff";
+		ctx.fillRect(0, 0, canvas.width, canvas.height);
+		ctx.drawImage(bmp, 0, 0, canvas.width, canvas.height);
 		bmp.close();
 		const blob = await new Promise<Blob | null>((r) => canvas.toBlob(r, "image/jpeg", 0.85));
 		if (!blob) return keepOriginal();
