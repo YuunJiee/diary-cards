@@ -2,6 +2,7 @@
 // 用到的 Obsidian 全域函式（createEl、activeDocument、instanceOf）在預覽頁有簡易版本。
 
 import { locale, t } from "./i18n";
+import { ChangedElsewhereError, mergeText, NoteBase } from "./note";
 
 export interface DiaryEntry {
 	date: string; // YYYY-MM-DD
@@ -36,6 +37,7 @@ export interface Draft {
 	/** frontmatter 有填 cover（不管是不是內文裡的照片） */
 	hasCover: boolean;
 	preserved: string[]; // 不顯示但要保留的行，例如 <!-- card-diary:ID --> 標記
+	base: NoteBase;
 }
 
 export type DraftPhoto =
@@ -51,6 +53,7 @@ export interface SaveInput {
 	/** 封面是第幾張照片；null 代表封面不是內文裡的照片，frontmatter 的 cover 不要動 */
 	coverIndex: number | null;
 	preserved: string[];
+	base: NoteBase;
 }
 
 export interface DiaryHost {
@@ -236,7 +239,7 @@ export function topMoods(list: DiaryEntry[], limit: number): Mood[] {
 		.map(([mood]) => mood);
 }
 
-interface EditState {
+export interface EditState {
 	date: string;
 	exists: boolean;
 	oneLiner: string;
@@ -245,10 +248,19 @@ interface EditState {
 	photos: DraftPhoto[];
 	coverIndex: number | null;
 	preserved: string[];
+	base: NoteBase;
+	/** 打開時讀到的內容；別處改過時，用來分辨哪些是我改的 */
+	draft: Draft;
 	dirty: boolean;
 	saving: boolean;
 	/** 還在縮圖的照片：選了 total 張，處理完 done 張 */
 	processing: { total: number; done: number; failed: number } | null;
+}
+
+/** 封面是內文裡的哪一張；cover 指到內文以外的圖（或讀不到）時是 null，存檔時不去動它 */
+function draftCover(dr: Draft): number | null {
+	const found = dr.photos.findIndex((p) => p.path === dr.coverPath);
+	return found >= 0 ? found : dr.hasCover ? null : 0;
 }
 
 /** 手機照片縮到長邊 2048px、重新存成 JPEG（順便拿掉 GPS 等 EXIF） */
@@ -390,7 +402,8 @@ export class DiaryUI {
 	/** 打開某一天的快速記錄畫面 */
 	openEditor(date: string) {
 		// 正在寫另一天、還沒存：不要直接丟掉，先提醒
-		if (this.screen.kind === "edit" && this.screen.date !== date && this.edit?.dirty) {
+		if (this.edit?.dirty && this.edit.date !== date) {
+			if (this.screen.kind !== "edit") this.go({ kind: "edit", date: this.edit.date });
 			const warn = this.root.querySelector<HTMLElement>(".cd-edit-warn");
 			if (warn) {
 				warn.hidden = false;
@@ -1172,9 +1185,7 @@ export class DiaryUI {
 			h("div", "cd-empty", scroll, t.loading);
 			this.host.loadDraft(date).then((dr) => {
 				if (this.screen.kind !== "edit" || this.screen.date !== date) return;
-				// 封面是內文裡的哪一張；cover 指到內文以外的圖（或讀不到）時記成 null，存檔時不去動它
-				const found = dr.photos.findIndex((p) => p.path === dr.coverPath);
-				const coverIndex = found >= 0 ? found : dr.hasCover ? null : 0;
+				const coverIndex = draftCover(dr);
 				this.edit = {
 					date,
 					exists: dr.exists,
@@ -1184,6 +1195,8 @@ export class DiaryUI {
 					photos: dr.photos.map((photo) => ({ kind: "existing", photo })),
 					coverIndex,
 					preserved: dr.preserved,
+					base: dr.base,
+					draft: dr,
 					dirty: false,
 					saving: false,
 					processing: null,
@@ -1369,24 +1382,24 @@ export class DiaryUI {
 		btn.disabled = true;
 		btn.textContent = t.saving;
 		try {
-			await this.host.saveEntry({
-				date: st.date,
-				oneLiner: st.oneLiner.trim(),
-				mood: st.mood,
-				body: st.body,
-				photos: st.photos,
-				coverIndex: st.coverIndex,
-				preserved: st.preserved,
-			});
+			await this.writeEdit(st);
 		} catch (err) {
 			st.saving = false;
 			btn.disabled = false;
 			btn.textContent = t.save;
 			warn.hidden = false;
 			warn.textContent = t.saveFailed(err instanceof Error ? err.message : String(err));
+			if (err instanceof ChangedElsewhereError) {
+				const merge = h("button", "cd-edit-merge", warn, t.mergeLatest);
+				merge.addEventListener("click", () => {
+					merge.disabled = true;
+					void this.mergeLatest(st, warn);
+				});
+			}
 			return false;
 		}
 		st.dirty = false;
+		st.saving = false;
 		this.edit = null;
 		if (goToEntry) {
 			// 新日記要等 Obsidian 讀到檔案後才會出現在清單裡
@@ -1402,6 +1415,89 @@ export class DiaryUI {
 			}
 		}
 		return true;
+	}
+
+	/** 重新讀取筆記，把我的修改合併進去；不會自動儲存，讓使用者看過再存 */
+	private async mergeLatest(st: EditState, warn: HTMLElement) {
+		try {
+			const latest = await this.host.loadDraft(st.date);
+			// 讀取時已經離開或又按了儲存，就不要動
+			if (this.edit !== st || this.screen.kind !== "edit" || st.saving || st.processing) return;
+			const old = st.draft;
+			const pathOf = (p: DraftPhoto | undefined) => (p?.kind === "existing" ? p.photo.path : undefined);
+			const oldPaths = new Set(old.photos.map((p) => p.path));
+			const latestPaths = new Set(latest.photos.map((p) => p.path));
+			const myPaths = new Set(st.photos.map(pathOf));
+			const oldCover = draftCover(old);
+			const latestCover = draftCover(latest);
+			const myCover = st.coverIndex === null ? undefined : st.photos[st.coverIndex];
+			const coverChanged = !!myCover && (oldCover === null || pathOf(myCover) !== old.photos[oldCover]?.path);
+			const photos: DraftPhoto[] = [
+				// 最新的照片，去掉我刪的
+				...latest.photos.filter((p) => !oldPaths.has(p.path) || myPaths.has(p.path)).map((photo): DraftPhoto => ({ kind: "existing", photo })),
+				// 我加的
+				...st.photos.filter((p) => {
+					const path = pathOf(p);
+					return path === undefined || (!oldPaths.has(path) && !latestPaths.has(path));
+				}),
+			];
+			if (latestCover === null && !coverChanged) st.coverIndex = null;
+			else {
+				const cover = coverChanged ? pathOf(myCover) : latest.photos[latestCover ?? 0]?.path;
+				const at = photos.findIndex((p) => (coverChanged && p === myCover) || (cover !== undefined && pathOf(p) === cover));
+				st.coverIndex = Math.max(0, at);
+			}
+			st.photos = photos;
+			st.oneLiner = mergeText(old.oneLiner, latest.oneLiner, st.oneLiner.trim(), " ");
+			st.body = mergeText(old.body, latest.body, st.body, "\n\n");
+			if (st.mood === old.mood) st.mood = latest.mood;
+			st.exists = latest.exists;
+			st.preserved = latest.preserved;
+			st.base = latest.base;
+			st.draft = latest;
+			this.render(false);
+			const shown = this.root.querySelector<HTMLElement>(".cd-edit-warn");
+			if (shown) {
+				shown.hidden = false;
+				shown.textContent = t.merged;
+			}
+		} catch (err) {
+			warn.textContent = t.loadFailed(err instanceof Error ? err.message : String(err));
+		}
+	}
+
+	private writeEdit(st: EditState): Promise<void> {
+		return this.host.saveEntry({
+			date: st.date,
+			oneLiner: st.oneLiner.trim(),
+			mood: st.mood,
+			body: st.body,
+			photos: st.photos,
+			coverIndex: st.coverIndex,
+			preserved: st.preserved,
+			base: st.base,
+		});
+	}
+
+	/** 分頁被關掉時把沒存的內容存起來；存不進去就把編輯內容交回去 */
+	async flush(): Promise<{ edit: EditState; message: string } | null> {
+		const st = this.edit;
+		if (!st?.dirty) return null;
+		// 照片還在處理，或剛好正在存：等它做完
+		while (st.processing || st.saving) await new Promise((r) => window.setTimeout(r, 100));
+		if (!st.dirty) return null;
+		try {
+			await this.writeEdit(st);
+			return null;
+		} catch (err) {
+			return { edit: st, message: err instanceof Error ? err.message : String(err) };
+		}
+	}
+
+	/** 接著改上次沒存進去的內容 */
+	resumeEdit(st: EditState) {
+		this.edit = st;
+		this.go({ kind: "edit", date: st.date });
 	}
 
 	/** 離開快速記錄；有沒存的修改時要再按一次才會離開 */

@@ -1,5 +1,6 @@
 // 不開 Obsidian 也能看介面：用假資料跑 DiaryUI。
 // 執行 `npm run preview` 後，用瀏覽器打開 preview/index.html。
+import { noteBase } from "../src/note";
 import { setLocale } from "../src/i18n";
 import PHOTO_IDS from "./photo-ids.json";
 import { bodySummary } from "../src/summary";
@@ -114,6 +115,7 @@ const ui = new DiaryUI(
 				coverPath: new URLSearchParams(location.search).get("cover") === "external" ? "封面-不在內文.jpg" : e?.photos[0]?.path,
 				hasCover: !!e?.photos.length || new URLSearchParams(location.search).get("cover") === "external",
 				preserved: [],
+				base: noteBase(null, { body: "", photos: [], preserved: [] }),
 			};
 		},
 		saveEntry: async (input) => {

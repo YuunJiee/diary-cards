@@ -18,9 +18,10 @@ import {
 } from "obsidian";
 import { DEFAULT_DATE_FORMAT, diaryNotePath, DiaryDate, fillTemplate, parseDiaryDate } from "./dates";
 import { Locale, localeFromLanguage, setLocale, t } from "./i18n";
-import { EMBED_LINE_RE, placePhotos, PRESERVED_LINE_RE, splitPhotos } from "./photos";
-import { bodySummary, FRONTMATTER_RE, stripFrontmatter } from "./summary";
-import { DiaryEntry, DiaryUI, Draft, parseMood, Photo, SaveInput, Screen } from "./ui";
+import { buildNote, ChangedElsewhereError, noteBase } from "./note";
+import { EMBED_LINE_RE, PRESERVED_LINE_RE, splitPhotos } from "./photos";
+import { bodySummary, stripFrontmatter } from "./summary";
+import { DiaryEntry, DiaryUI, Draft, EditState, parseMood, Photo, SaveInput, Screen } from "./ui";
 
 const VIEW_TYPE = "diary-cards-view";
 const IMAGE_RE = /\.(png|jpe?g|gif|webp|avif|bmp|svg|heic)$/i;
@@ -92,6 +93,8 @@ export default class DiaryCardsPlugin extends Plugin {
 		// Obsidian 會把 moment 的語言設成介面語言：繁中、英文是星期日，簡中、英式英文是星期一
 		return moment.localeData().firstDayOfWeek() === 1 ? 1 : 0;
 	}
+	/** 關掉分頁時存不進去的編輯內容，下次打開日記卡片時接著改 */
+	unsaved: EditState[] = [];
 	/** 沒填一句話的日記：路徑 → 內文第一段（檔案改過就重讀） */
 	private summaries = new Map<string, { mtime: number; text: string }>();
 
@@ -351,21 +354,21 @@ export default class DiaryCardsPlugin extends Plugin {
 		return normalizePath(diaryNotePath(date, this.dateFormat(), this.settings.folder, yearSubfolder) + ".md");
 	}
 
-	private async createNoteFile(date: string): Promise<TFile> {
+	private async createNoteFile(date: string, content?: string): Promise<TFile> {
 		const path = this.notePath(date);
 		const dir = path.includes("/") ? path.slice(0, path.lastIndexOf("/")) : "";
 		if (dir) await this.ensureFolder(dir);
-		return this.app.vault.create(path, await this.templateContent(date));
+		return this.app.vault.create(path, content ?? (await this.templateContent(date)));
 	}
 
 	async loadDraft(date: string): Promise<Draft> {
 		const file = this.fileForDate(date);
-		if (!file) return { date, exists: false, oneLiner: "", body: "", photos: [], hasCover: false, preserved: [] };
+		if (!file) return { date, exists: false, oneLiner: "", body: "", photos: [], hasCover: false, preserved: [], base: noteBase(null, splitPhotos("", () => null)) };
 
 		const text = await this.app.vault.read(file);
 		const fm = (this.app.metadataCache.getFileCache(file)?.frontmatter ?? {}) as Record<string, unknown>;
 		const split = this.splitPhotos(text, file);
-		const photos = split.photos.map(({ path }) => {
+		const photos = [...new Set(split.photos.map((p) => p.path))].map((path) => {
 			const f = this.app.vault.getAbstractFileByPath(path);
 			return { path, url: f instanceof TFile ? this.app.vault.getResourcePath(f) : path };
 		});
@@ -381,6 +384,7 @@ export default class DiaryCardsPlugin extends Plugin {
 			coverPath: cover?.path,
 			hasCover: typeof fm.cover === "string" && fm.cover.trim() !== "",
 			preserved: split.preserved,
+			base: noteBase(text, split),
 		};
 	}
 
@@ -411,8 +415,19 @@ export default class DiaryCardsPlugin extends Plugin {
 	}
 
 	async saveEntry(input: SaveInput) {
+		const { base } = input;
 		const existing = this.fileForDate(input.date);
-		const file = existing ?? (await this.createNoteFile(input.date));
+		// 編輯期間別處改過（例如同步進來）：不要蓋掉。存照片前先看一次，寫入時再確認一次
+		if (existing && (await this.app.vault.read(existing)) !== base.current) throw new ChangedElsewhereError(t.changedElsewhere);
+		// 編輯期間被刪掉的，照原本的內容放回來
+		const file = existing ?? (await this.createNoteFile(input.date, base.current ?? undefined));
+		// 剛從範本建立的：保留範本的內文，失敗後重試也一樣
+		const useTemplate = (text: string) => {
+			base.current = text;
+			base.template = stripFrontmatter(text).trim();
+		};
+		const fresh = base.current === null;
+		if (fresh) useTemplate(await this.app.vault.read(file));
 
 		// 新照片存進附件資料夾（照 Obsidian「附件存放位置」的設定）
 		const paths: string[] = [];
@@ -427,27 +442,27 @@ export default class DiaryCardsPlugin extends Plugin {
 			// 換成「已經存好的照片」：後面的步驟失敗、再按一次儲存時，不會把同一張照片又存一份
 			input.photos[i] = { kind: "existing", photo: { path: created.path, url: this.app.vault.getResourcePath(created) } };
 		}
-		const existingPaths = new Set(input.photos.flatMap((p) => (p.kind === "existing" ? [p.photo.path] : [])));
 		const links = paths.map((path) => {
 			const f = this.app.vault.getAbstractFileByPath(path);
 			// 連結格式也照 Obsidian 的設定（你的 vault 是相對路徑的 Markdown 連結）
 			return f instanceof TFile ? "!" + this.app.fileManager.generateMarkdownLink(f, file.path) : `![](${path})`;
 		});
 
+		let written = "";
 		await this.app.vault.process(file, (text) => {
-			const match = FRONTMATTER_RE.exec(text)?.[0];
-			const fm = match ?? "---\n---\n";
-			// 剛從範本建立的新日記：保留範本的內文，寫的內容接在後面
-			const template = existing ? "" : text.slice(match?.length ?? 0).trim();
-			// 原本就在內文裡的照片放回原來的位置，新照片接在最後
-			const anchors = new Map(this.splitPhotos(text, file).photos.map((p) => [p.path, p.anchor]));
-			const withPhotos = placePhotos(
-				input.body,
-				paths.map((path, i) => ({ link: links[i], anchor: existingPaths.has(path) ? anchors.get(path) : undefined }))
-			);
-			const body = [template, input.preserved.join("\n"), withPhotos].filter(Boolean).join("\n\n");
-			return (fm.endsWith("\n") ? fm : fm + "\n") + body + "\n";
+			// 剛建立的檔案可能馬上被 Templater 之類的外掛填好，用最新的內容
+			if (fresh) useTemplate(text);
+			if (text !== base.current) throw new ChangedElsewhereError(t.changedElsewhere);
+			const original = new Set(base.split.photos.map((p) => p.path));
+			written = buildNote(text, base, {
+				body: input.body,
+				preserved: input.preserved,
+				keptPaths: new Set(paths),
+				newPhotos: links.filter((_, i) => !original.has(paths[i])),
+			});
+			return written;
 		});
+		base.current = written;
 
 		// frontmatter 交給 Obsidian 寫，含冒號之類的特殊字元會自動加引號
 		await this.app.fileManager.processFrontMatter(file, (fm: Record<string, unknown>) => {
@@ -523,13 +538,23 @@ class DiaryCardsView extends ItemView {
 		});
 		this.registerEvent(this.app.workspace.on("layout-change", () => this.ui?.measureBottomInset()));
 		this.refresh();
-		this.ui.go(this.pendingScreen ?? this.plugin.startScreen(null));
+		const screen = this.pendingScreen ?? this.plugin.startScreen(null);
+		const unsaved = this.plugin.unsaved.shift();
+		if (unsaved) this.ui.resumeEdit(unsaved);
+		else this.ui.go(screen);
 		this.pendingScreen = null;
 	}
 
 	async onClose() {
-		this.ui?.destroy();
+		const ui = this.ui;
 		this.ui = null;
+		if (!ui) return;
+		ui.destroy();
+		// 直接關掉分頁時幫忙存檔；存不進去就先留著，下次打開接著改
+		const failed = await ui.flush();
+		if (!failed) return;
+		this.plugin.unsaved.push(failed.edit);
+		new Notice(t.closeSaveFailed(failed.message), 0);
 	}
 
 	openEditor(date: string) {

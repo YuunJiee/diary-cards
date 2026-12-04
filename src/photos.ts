@@ -22,8 +22,8 @@ export interface PhotoAnchor {
 export interface SplitBody {
 	/** 拿掉圖片和保留標記後的內文 */
 	body: string;
-	/** 單獨一行的圖片（依出現順序，不重複）和它的位置 */
-	photos: { path: string; anchor: PhotoAnchor }[];
+	/** 單獨一行的圖片（依出現順序，同一張可能出現多次）、原本那一行和它的位置 */
+	photos: { path: string; line: string; anchor: PhotoAnchor }[];
 	preserved: string[];
 }
 
@@ -39,6 +39,8 @@ export function splitPhotos(text: string, resolve: (link: string) => string | nu
 	const seen = new Map<string, number>();
 	let lastText: string | null = null;
 	let textCount = 0;
+	// 圖片前後都有空行時，拿掉圖片只留一個
+	let skipBlank = false;
 	for (const [i, line] of raw.entries()) {
 		if (PRESERVED_LINE_RE.test(line.trim())) {
 			preserved.push(line.trim());
@@ -47,20 +49,23 @@ export function splitPhotos(text: string, resolve: (link: string) => string | nu
 		const m = EMBED_LINE_RE.exec(line);
 		const path = m ? resolve(m[1] ?? m[2]) : null;
 		if (path) {
-			if (!photos.some((p) => p.path === path)) {
-				photos.push({
-					path,
-					anchor: {
-						text: lastText,
-						occurrence: lastText === null ? 0 : (seen.get(lastText) ?? 0),
-						index: textCount,
-						gapBefore: i === 0 || !raw[i - 1].trim(),
-						gapAfter: i === raw.length - 1 || !raw[i + 1].trim(),
-					},
-				});
-			}
+			photos.push({
+				path,
+				line,
+				anchor: {
+					text: lastText,
+					occurrence: lastText === null ? 0 : (seen.get(lastText) ?? 0),
+					index: textCount,
+					gapBefore: i === 0 || !raw[i - 1].trim(),
+					gapAfter: i === raw.length - 1 || !raw[i + 1].trim(),
+				},
+			});
+			skipBlank = !lines.length || !lines[lines.length - 1].trim();
 			continue;
 		}
+		const skip = skipBlank && !line.trim();
+		skipBlank = false;
+		if (skip) continue;
 		lines.push(line);
 		if (line.trim()) {
 			lastText = line.trim();
@@ -68,7 +73,12 @@ export function splitPhotos(text: string, resolve: (link: string) => string | nu
 			textCount++;
 		}
 	}
-	return { body: lines.join("\n").replace(/\n{3,}/g, "\n\n").trim(), photos, preserved };
+	return { body: trimBlank(lines.join("\n")), photos, preserved };
+}
+
+/** 拿掉頭尾的空行，但留著第一行的縮排（可能是程式碼或清單） */
+function trimBlank(s: string): string {
+	return s.trimEnd().replace(/^(?:[ \t]*\n)+/, "");
 }
 
 /**
@@ -76,7 +86,7 @@ export function splitPhotos(text: string, resolve: (link: string) => string | nu
  * 照片的先後順序不變。那行文字被改掉了，就放在同樣行數的地方。
  */
 export function placePhotos(body: string, photos: { link: string; anchor?: PhotoAnchor }[]): string {
-	const lines = body.trim() ? body.trim().split("\n") : [];
+	const lines = body.trim() ? trimBlank(body).split("\n") : [];
 	// 第 n 行文字在 lines 裡的位置
 	const textAt: number[] = [];
 	lines.forEach((l, i) => {
@@ -98,20 +108,26 @@ export function placePhotos(body: string, photos: { link: string; anchor?: Photo
 	}
 
 	const out: string[] = [];
+	// 照片自己帶了空行，後面原有的那個空行就不要重複
+	let skipBlank = false;
 	const emit = (group: { link: string; anchor?: PhotoAnchor }[] | undefined) => {
 		for (const p of group ?? []) {
-			if (p.anchor?.gapBefore) out.push("");
+			if (p.anchor?.gapBefore && out.length && out[out.length - 1].trim()) out.push("");
 			out.push(p.link);
 			if (p.anchor?.gapAfter) out.push("");
+			if (p.anchor?.gapBefore || p.anchor?.gapAfter) skipBlank = true;
 		}
 	};
 	emit(slots.get(0));
 	let k = 0;
 	for (const line of lines) {
+		const skip = skipBlank && !line.trim();
+		skipBlank = false;
+		if (skip) continue;
 		out.push(line);
 		if (line.trim()) emit(slots.get(++k));
 	}
-	const placed = out.join("\n").replace(/\n{3,}/g, "\n\n").trim();
+	const placed = trimBlank(out.join("\n"));
 	return [placed, tail.join("\n\n")].filter(Boolean).join("\n\n");
 }
 
