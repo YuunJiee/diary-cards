@@ -51,7 +51,7 @@ cover: bbq.jpg   # optional; defaults to the first image in the note
 Anything you like, in Markdown. Images in the note become the entry's photos.
 ```
 
-Diary Cards only changes a note when you save it from the quick entry screen. It updates the summary, mood and cover properties and the note body, and leaves other properties alone. A new entry starts from your template, and what you write is added after the template's text.
+Diary Cards only changes a note when you save it from the quick entry screen, or close the tab with unsaved changes there. If the note changed elsewhere in the meantime, it is not overwritten. Saving updates the summary, mood and cover properties and the note body, and leaves other properties alone. A new entry starts from your template, and what you write is added after the template's text.
 
 ## Installing
 
