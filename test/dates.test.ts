@@ -2,6 +2,7 @@
 import assert from "node:assert/strict";
 import moment from "moment";
 import { diaryNotePath, fillTemplate, parseDiaryDate } from "../src/dates";
+import { onThisDay } from "../src/ui";
 
 let passed = 0;
 function test(name: string, fn: () => void) {
@@ -39,6 +40,16 @@ test("範本變數", () => {
 	assert.equal(fillTemplate(tpl, "2026-09-24", "YYYY-MM-DD", now), "# 2026-09-24\n建立於 2026-09-24 08:05\n週 39，09/24，08");
 	assert.equal(fillTemplate("{{title}}", "2026-09-24", "YYYY/MM/YYYY-MM-DD", now), "2026-09-24");
 	assert.equal(fillTemplate("沒有變數", "2026-09-24", "YYYY-MM-DD", now), "沒有變數");
+});
+
+test("往年的這一天", () => {
+	const dates = (list: { date: string }[]) => list.map((e) => e.date);
+	const entries = ["2024-12-29", "2026-12-29", "2025-12-29", "2025-12-28", "2024-02-29", "2023-02-28"].map((date) => ({ date }));
+	assert.deepEqual(dates(onThisDay(entries, "2026-12-29")), ["2025-12-29", "2024-12-29"]);
+	assert.deepEqual(dates(onThisDay(entries, "2024-12-29")), ["2026-12-29", "2025-12-29"]);
+	assert.deepEqual(dates(onThisDay(entries, "2025-02-28")), ["2024-02-29", "2023-02-28"]);
+	assert.deepEqual(dates(onThisDay(entries, "2028-02-28")), ["2023-02-28"]);
+	assert.deepEqual(dates(onThisDay(entries, "2025-01-01")), []);
 });
 
 console.log(`${passed} passed`);

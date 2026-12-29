@@ -147,6 +147,16 @@ export function toDateKey(y: number, m: number, d: number): string {
 	return `${y}-${pad2(m)}-${pad2(d)}`;
 }
 
+/** 其他年份的同一天，新到舊；2/29 的日記在平年的 2/28 出現 */
+export function onThisDay<T extends { date: string }>(entries: T[], date: string): T[] {
+	const year = date.slice(0, 4);
+	const md = date.slice(5);
+	const leap = new Date(Number(year), 1, 29).getMonth() === 1;
+	return entries
+		.filter((e) => e.date.slice(0, 4) !== year && (e.date.slice(5) === md || (md === "02-28" && !leap && e.date.slice(5) === "02-29")))
+		.sort((a, b) => (a.date < b.date ? 1 : -1));
+}
+
 function daysInMonth(y: number, m: number): number {
 	return new Date(y, m, 0).getDate();
 }
@@ -470,7 +480,8 @@ export class DiaryUI {
 		if (!e) return null;
 		const i = this.entries.indexOf(e);
 		const near = [this.entries[i - 1], this.entries[i + 1]].map((x) => x && [x.date, x.oneLiner]);
-		return JSON.stringify([e, near, this.entryFromAll]);
+		const others = onThisDay(this.entries, date).map((x) => [x.date, x.oneLiner, x.mood, x.cover]);
+		return JSON.stringify([e, near, others, this.entryFromAll]);
 	}
 
 	private captureScroll() {
@@ -784,7 +795,9 @@ export class DiaryUI {
 		} else if (!list.length) {
 			h("div", "cd-empty", wrap, t.noEntriesThisMonth);
 		}
-		for (const e of list) this.dayCard(wrap, e);
+		// 往年的今天；有的話，這個月的日記另外加一個標題
+		const cards = isThisMonth && this.onThisDaySection(scroll, today) ? this.listHeader(scroll, t.yearMonth(year, month), list.length, month) : wrap;
+		for (const e of list) this.dayCard(cards, e);
 
 		this.monthRail(year, month);
 		this.fab(t.writeToday, () => this.openEditor(this.todayKey()), "is-raised");
@@ -951,14 +964,31 @@ export class DiaryUI {
 		});
 	}
 
-	private dayCard(parent: HTMLElement, e: DiaryEntry, snippet?: string) {
+	/** 一個標題加一組日記卡片；回傳放卡片的容器 */
+	private listHeader(parent: HTMLElement, title: string, count: number, month: number): HTMLElement {
+		const head = h("div", `cd-all-month cd-m${month}`, parent);
+		h("span", "cd-all-month-title", head, title);
+		h("span", "cd-all-month-count", head, t.monthCount(count));
+		return h("div", "cd-list", parent);
+	}
+
+	/** 其他年份的這一天；沒有就不畫，回傳 false */
+	private onThisDaySection(parent: HTMLElement, date: string): boolean {
+		const list = onThisDay(this.entries, date);
+		if (!list.length) return false;
+		const box = this.listHeader(parent, t.onThisDay, list.length, Number(date.slice(5, 7)));
+		for (const e of list) this.dayCard(box, e, undefined, true);
+		return true;
+	}
+
+	private dayCard(parent: HTMLElement, e: DiaryEntry, snippet?: string, showYear = false) {
 		const wd = weekdayOf(e.year, e.month, e.day);
 		const card = tappable(parent, "cd-day-card", () => this.go({ kind: "entry", date: e.date }));
 
 		const body = h("div", "cd-dc-body", card);
 		// 上方一行小標：日期、星期，心情放右邊
 		const meta = h("div", "cd-dc-meta", body);
-		h("span", "cd-dc-num", meta, String(e.day));
+		h("span", "cd-dc-num", meta, showYear ? `${e.year}/${e.month}/${e.day}` : String(e.day));
 		const wdEl = h("span", "cd-dc-wd", meta, t.weekdayAbbr[wd]);
 		if (wd === 0) wdEl.classList.add("is-sun");
 		if (wd === 6) wdEl.classList.add("is-sat");
@@ -1027,6 +1057,8 @@ export class DiaryUI {
 				if (this.pendingScroll) this.restoreScroll(this.pendingScroll);
 				this.pendingScroll = null;
 			});
+
+		this.onThisDaySection(scroll, e.date);
 
 		// 前一篇 / 後一篇（entries 是新到舊排序）
 		const idx = this.entries.indexOf(e);
