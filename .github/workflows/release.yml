@@ -36,7 +36,7 @@ jobs:
 
       # 證明 release 的檔案是從這個 repo 的原始碼打包出來的（Obsidian 社群目錄會檢查）
       - name: Attest build provenance
-        uses: actions/attest-build-provenance@v2
+        uses: actions/attest-build-provenance@v4
         with:
           subject-path: |
             main.js

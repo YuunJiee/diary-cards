@@ -1,6 +1,8 @@
 // 沒有填「一句話」的日記，從內文抓第一段當卡片上的文字。不依賴 Obsidian，可以直接測試。
 
 const MAX_LENGTH = 120;
+// 整個程式碼區塊（包含 Dataview 查詢）
+const CODE_BLOCK_RE = /^[ \t]*(`{3,}|~{3,})[^`\n]*\n(?:[\s\S]*?\n)?[ \t]*\1[`~]*[ \t\r]*$/gm;
 
 /** 一行裡的 Markdown 語法拿掉，只留看得到的字 */
 function plainText(line: string): string {
@@ -38,7 +40,7 @@ function isSkippable(line: string): boolean {
  * 清單的每一項用「·」隔開，同一段文字的換行接起來，太長就截斷。
  */
 export function bodySummary(body: string): string {
-	const lines = body.split("\n");
+	const lines = body.replace(CODE_BLOCK_RE, "\n").split("\n");
 	let i = lines.findIndex((l) => !isSkippable(l));
 	if (i < 0) return "";
 	let text = "";

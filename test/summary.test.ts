@@ -38,6 +38,14 @@ test("沒填的欄位和網址拿掉", () => {
 	assert.equal(bodySummary("看這篇 https://example.com/a?b=1 很有趣"), "看這篇 很有趣");
 });
 
+test("程式碼區塊不算內容", () => {
+	assert.equal(bodySummary("```dataview\nTABLE x\n\nFROM y\n```\n\n今天很好"), "今天很好");
+	assert.equal(bodySummary("前面\r\n```js\r\na\r\n```\r\n後面"), "前面");
+	assert.equal(bodySummary("~~~\n```\n~~~\n文字"), "文字");
+	assert.equal(bodySummary("```\n```\n文字"), "文字");
+	assert.equal(bodySummary("```沒有結尾\n文字"), "文字");
+});
+
 test("表格、空內文", () => {
 	assert.equal(bodySummary("| a | b |\n|---|---|"), "");
 	assert.equal(bodySummary(""), "");

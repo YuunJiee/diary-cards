@@ -1,8 +1,9 @@
 // 快速記錄存檔的測試：npm test
 import assert from "node:assert/strict";
-import { buildNote, mergeText, noteBase } from "../src/note";
+import { buildNote, mergePhotos, mergeText, movePaths, noteBase } from "../src/note";
 import { splitPhotos } from "../src/photos";
 import { stripFrontmatter } from "../src/summary";
+import type { Draft, DraftPhoto } from "../src/ui";
 
 let passed = 0;
 function test(name: string, fn: () => void) {
@@ -65,6 +66,38 @@ test("別處改過：合併兩邊的內文", () => {
 	assert.equal(m("", "別處", "我"), "別處\n\n我");
 	assert.equal(m("A", "A\n我\n別處", "A\n我"), "A\n我\n別處");
 	assert.equal(m("A", "B", ""), "B");
+});
+
+test("別處改過：合併兩邊的照片和封面", () => {
+	const draft = (paths: string[], coverPath?: string): Draft => ({
+		date: "2026-09-24", exists: true, oneLiner: "", body: "", preserved: [], base: noteBase("", splitPhotos("", () => null)),
+		photos: paths.map((path) => ({ path, url: path })), coverPath, hasCover: !!coverPath,
+	});
+	const kept = (path: string): DraftPhoto => ({ kind: "existing", photo: { path, url: path } });
+	const added: DraftPhoto = { kind: "new", data: new ArrayBuffer(0), ext: "jpg", url: "new" };
+	const run = (old: Draft, latest: Draft, photos: DraftPhoto[], coverIndex: number | null) => {
+		const r = mergePhotos(old, latest, { photos, coverIndex });
+		return [r.photos.map((p) => (p.kind === "new" ? "new" : p.photo.path)).join(), r.coverIndex];
+	};
+	const ab = draft(["a", "b"], "a");
+	// 我刪 a、加一張；別處加 c
+	assert.deepEqual(run(ab, draft(["a", "b", "c"], "a"), [kept("b"), added], 0), ["b,c,new", 0]);
+	// 別處刪 b，我沒動照片
+	assert.deepEqual(run(ab, draft(["a"], "a"), [kept("a"), kept("b")], 0), ["a", 0]);
+	// 別處換封面；我沒換就用別處的，我換了就用我的
+	assert.deepEqual(run(ab, draft(["a", "b"], "b"), [kept("a"), kept("b")], 0), ["a,b", 1]);
+	assert.deepEqual(run(ab, draft(["a", "b", "c"], "c"), [kept("a"), kept("b"), added], 2), ["a,b,c,new", 3]);
+	// 封面在內文以外：不動
+	assert.deepEqual(run(draft(["a"], "x"), draft(["a", "c"], "x"), [kept("a")], null), ["a,c", null]);
+	// 上次已經存進附件的照片，別處的內文裡也有了：不重複
+	assert.deepEqual(run(ab, draft(["a", "b", "n"], "a"), [kept("a"), kept("b"), kept("n")], 0), ["a,b,n", 0]);
+});
+
+test("搬走照片或資料夾，月封面跟著改", () => {
+	const covers = { "2026-09": "img/a.jpg", "2026-10": "img2/b.jpg" };
+	assert.deepEqual(movePaths(covers, "img/a.jpg", "x/c.jpg"), { ...covers, "2026-09": "x/c.jpg" });
+	assert.deepEqual(movePaths(covers, "img", "photos"), { ...covers, "2026-09": "photos/a.jpg" });
+	assert.equal(movePaths(covers, "other", "y"), null);
 });
 
 console.log(`${passed} passed`);

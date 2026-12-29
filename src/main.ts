@@ -18,12 +18,13 @@ import {
 } from "obsidian";
 import { DEFAULT_DATE_FORMAT, diaryNotePath, DiaryDate, fillTemplate, parseDiaryDate } from "./dates";
 import { Locale, localeFromLanguage, setLocale, t } from "./i18n";
-import { buildNote, ChangedElsewhereError, noteBase } from "./note";
+import { buildNote, ChangedElsewhereError, movePaths, noteBase } from "./note";
 import { EMBED_LINE_RE, PRESERVED_LINE_RE, splitPhotos } from "./photos";
 import { bodySummary, stripFrontmatter } from "./summary";
-import { DiaryEntry, DiaryUI, Draft, EditState, parseMood, Photo, SaveInput, Screen } from "./ui";
+import { DiaryEntry, DiaryUI, Draft, EditState, parseMood, Photo, SaveInput, Screen, toDateKey } from "./ui";
 
 const VIEW_TYPE = "diary-cards-view";
+const DEFAULT_KEYS = "diary-cards-default-keys";
 const IMAGE_RE = /\.(png|jpe?g|gif|webp|avif|bmp|svg|heic)$/i;
 
 interface DiaryCardsSettings {
@@ -124,7 +125,12 @@ export default class DiaryCardsPlugin extends Plugin {
 		this.app.workspace.onLayoutReady(() => {
 			this.registerEvent(this.app.metadataCache.on("changed", refresh));
 			this.registerEvent(this.app.vault.on("delete", refresh));
-			this.registerEvent(this.app.vault.on("rename", refresh));
+			this.registerEvent(
+				this.app.vault.on("rename", (file, oldPath) => {
+					void this.moveMonthCovers(oldPath, file.path);
+					refresh();
+				})
+			);
 			this.registerEvent(this.app.metadataCache.on("resolved", refresh));
 			this.refreshViews();
 		});
@@ -134,6 +140,13 @@ export default class DiaryCardsPlugin extends Plugin {
 		const saved = (await this.loadData()) as Partial<DiaryCardsSettings> | null;
 		// 第一次安裝：沿用 Obsidian 內建「日記」外掛的資料夾、日期格式和範本
 		const base = saved ? defaultSettings() : { ...defaultSettings(), ...(await this.dailyNotesSettings()) };
+		// 還沒存過設定：記住第一次的欄位名稱，之後換介面語言才不會讀不到舊日記。
+		// 記在這台裝置上，不寫 data.json，免得同步時蓋掉別台的設定
+		if (!saved) {
+			const keys: unknown = this.app.loadLocalStorage(DEFAULT_KEYS);
+			if (Array.isArray(keys) && typeof keys[0] === "string" && typeof keys[1] === "string") [base.oneLinerKey, base.moodKey] = keys as [string, string];
+			else this.app.saveLocalStorage(DEFAULT_KEYS, [base.oneLinerKey, base.moodKey]);
+		}
 		this.settings = Object.assign(base, saved);
 	}
 
@@ -176,6 +189,14 @@ export default class DiaryCardsPlugin extends Plugin {
 		const covers = { ...this.settings.monthCovers };
 		if (path) covers[ym] = path;
 		else delete covers[ym];
+		this.settings.monthCovers = covers;
+		await this.saveSettings();
+	}
+
+	/** 照片（或它的資料夾）改名或搬走時，月封面跟著改 */
+	private async moveMonthCovers(from: string, to: string) {
+		const covers = movePaths(this.settings.monthCovers ?? {}, from, to);
+		if (!covers) return;
 		this.settings.monthCovers = covers;
 		await this.saveSettings();
 	}
@@ -472,7 +493,9 @@ export default class DiaryCardsPlugin extends Plugin {
 			else if (parseMood(fm[this.settings.moodKey]) !== undefined) fm[this.settings.moodKey] = null;
 			// coverIndex 是 null：封面不是內文裡的照片（手動填的），不要動
 			if (input.coverIndex !== null) {
-				if (paths.length) fm.cover = paths[Math.min(input.coverIndex, paths.length - 1)];
+				// 存成連結，照片改名或搬走時 Obsidian 會跟著更新；網址維持原樣
+				const cover = paths[Math.min(input.coverIndex, paths.length - 1)];
+				if (cover) fm.cover = /^https?:/.test(cover) ? cover : `[[${cover}]]`;
 				else delete fm.cover;
 			}
 		});
@@ -499,9 +522,8 @@ export default class DiaryCardsPlugin extends Plugin {
 }
 
 function todayKey(): string {
-	const t = new Date();
-	const p = (n: number) => String(n).padStart(2, "0");
-	return `${t.getFullYear()}-${p(t.getMonth() + 1)}-${p(t.getDate())}`;
+	const now = new Date();
+	return toDateKey(now.getFullYear(), now.getMonth() + 1, now.getDate());
 }
 
 class DiaryCardsView extends ItemView {
@@ -537,6 +559,15 @@ class DiaryCardsView extends ItemView {
 			onNavigate: () => this.app.workspace.requestSaveLayout(),
 		});
 		this.registerEvent(this.app.workspace.on("layout-change", () => this.ui?.measureBottomInset()));
+		// 開著過了午夜：重畫，「今天」才不會停在昨天
+		let day = todayKey();
+		this.registerInterval(
+			window.setInterval(() => {
+				if (day === todayKey()) return;
+				day = todayKey();
+				this.refresh();
+			}, 60_000)
+		);
 		this.refresh();
 		const screen = this.pendingScreen ?? this.plugin.startScreen(null);
 		const unsaved = this.plugin.unsaved.shift();

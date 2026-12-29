@@ -45,7 +45,7 @@ A note looks like this:
 ---
 summary: Barbecue with the lab juniors
 mood: 4          # 5 great, 4 good, 3 okay, 2 down, 1 awful
-cover: bbq.jpg   # optional; defaults to the first image in the note
+cover: "[[bbq.jpg]]"   # optional, a file name also works; defaults to the first image in the note
 ---
 
 Anything you like, in Markdown. Images in the note become the entry's photos.

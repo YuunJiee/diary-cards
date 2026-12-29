@@ -2,7 +2,7 @@
 // 用到的 Obsidian 全域函式（createEl、activeDocument、instanceOf）在預覽頁有簡易版本。
 
 import { locale, t } from "./i18n";
-import { ChangedElsewhereError, mergeText, NoteBase } from "./note";
+import { ChangedElsewhereError, draftCover, mergePhotos, mergeText, NoteBase } from "./note";
 
 export interface DiaryEntry {
 	date: string; // YYYY-MM-DD
@@ -257,12 +257,6 @@ export interface EditState {
 	saving: boolean;
 	/** 還在縮圖的照片：選了 total 張，處理完 done 張 */
 	processing: { total: number; done: number; failed: number } | null;
-}
-
-/** 封面是內文裡的哪一張；cover 指到內文以外的圖（或讀不到）時是 null，存檔時不去動它 */
-function draftCover(dr: Draft): number | null {
-	const found = dr.photos.findIndex((p) => p.path === dr.coverPath);
-	return found >= 0 ? found : dr.hasCover ? null : 0;
 }
 
 /** 手機照片縮到長邊 2048px、重新存成 JPEG（順便拿掉 GPS 等 EXIF） */
@@ -1069,6 +1063,7 @@ export class DiaryUI {
 		const input = h("input", "cd-search-input", box);
 		input.type = "search";
 		input.placeholder = t.searchPlaceholder;
+		input.setAttribute("aria-label", t.searchPlaceholder);
 		input.value = this.allQuery;
 
 		const chips = h("div", "cd-filter-row", tools);
@@ -1079,17 +1074,18 @@ export class DiaryUI {
 			const b = h("button", "cd-filter-chip", chips);
 			if (mood) moodIcon(b, "", mood);
 			h("span", "", b, label);
-			b.classList.toggle("is-on", isOn());
 			b.addEventListener("click", () => {
 				toggle();
-				chips.querySelectorAll<HTMLButtonElement>(".cd-filter-chip").forEach((x) => x.classList.remove("is-on"));
 				draw();
 				redrawChips();
 			});
 			return { b, isOn };
 		};
 		const chipRefs: { b: HTMLButtonElement; isOn: () => boolean }[] = [];
-		const redrawChips = () => chipRefs.forEach((c) => c.b.classList.toggle("is-on", c.isOn()));
+		const redrawChips = () => chipRefs.forEach(({ b, isOn }) => {
+			b.classList.toggle("is-on", isOn());
+			b.setAttribute("aria-pressed", String(isOn()));
+		});
 		chipRefs.push(chip(t.filterAll, () => !this.allFilter.photos && !this.allFilter.mood, () => (this.allFilter = { photos: false })));
 		chipRefs.push(chip(t.filterPhotos, () => this.allFilter.photos, () => (this.allFilter.photos = !this.allFilter.photos)));
 		// 照五級的順序，只列出有出現過的
@@ -1097,6 +1093,8 @@ export class DiaryUI {
 		for (const mood of MOODS.filter((m) => used.has(m))) {
 			chipRefs.push(chip(t.moods[mood], () => this.allFilter.mood === mood, () => (this.allFilter.mood = this.allFilter.mood === mood ? undefined : mood), mood));
 		}
+
+		redrawChips();
 
 		const draw = () => {
 			const q = this.allQuery.trim().toLowerCase();
@@ -1240,6 +1238,7 @@ export class DiaryUI {
 		h("label", "cd-field-label", form, t.fieldOneLiner);
 		const one = h("textarea", "cd-one-input", form);
 		one.rows = 1;
+		one.setAttribute("aria-label", t.fieldOneLiner);
 		one.placeholder = t.oneLinerPlaceholder;
 		one.value = st.oneLiner;
 		// 跟著內容長高，長句子不會被藏在框外
@@ -1360,6 +1359,7 @@ export class DiaryUI {
 		h("label", "cd-field-label", form, t.fieldBody);
 		const body = h("textarea", "cd-body-input", form);
 		body.rows = 8;
+		body.setAttribute("aria-label", t.fieldBody);
 		body.placeholder = t.bodyPlaceholder;
 		body.value = st.body;
 		body.addEventListener("input", () => {
@@ -1430,30 +1430,7 @@ export class DiaryUI {
 			// 讀取時已經離開或又按了儲存，就不要動
 			if (this.edit !== st || this.screen.kind !== "edit" || st.saving || st.processing) return;
 			const old = st.draft;
-			const pathOf = (p: DraftPhoto | undefined) => (p?.kind === "existing" ? p.photo.path : undefined);
-			const oldPaths = new Set(old.photos.map((p) => p.path));
-			const latestPaths = new Set(latest.photos.map((p) => p.path));
-			const myPaths = new Set(st.photos.map(pathOf));
-			const oldCover = draftCover(old);
-			const latestCover = draftCover(latest);
-			const myCover = st.coverIndex === null ? undefined : st.photos[st.coverIndex];
-			const coverChanged = !!myCover && (oldCover === null || pathOf(myCover) !== old.photos[oldCover]?.path);
-			const photos: DraftPhoto[] = [
-				// 最新的照片，去掉我刪的
-				...latest.photos.filter((p) => !oldPaths.has(p.path) || myPaths.has(p.path)).map((photo): DraftPhoto => ({ kind: "existing", photo })),
-				// 我加的
-				...st.photos.filter((p) => {
-					const path = pathOf(p);
-					return path === undefined || (!oldPaths.has(path) && !latestPaths.has(path));
-				}),
-			];
-			if (latestCover === null && !coverChanged) st.coverIndex = null;
-			else {
-				const cover = coverChanged ? pathOf(myCover) : latest.photos[latestCover ?? 0]?.path;
-				const at = photos.findIndex((p) => (coverChanged && p === myCover) || (cover !== undefined && pathOf(p) === cover));
-				st.coverIndex = Math.max(0, at);
-			}
-			st.photos = photos;
+			Object.assign(st, mergePhotos(old, latest, st));
 			st.oneLiner = mergeText(old.oneLiner, latest.oneLiner, st.oneLiner.trim(), " ");
 			st.body = mergeText(old.body, latest.body, st.body, "\n\n");
 			if (st.mood === old.mood) st.mood = latest.mood;
