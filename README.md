@@ -16,7 +16,7 @@ An Obsidian plugin that turns your daily notes into cards. Works on desktop and 
 
 - **Year**: swipe through 12 month cards. Dots mark the days you wrote. Below, a grid shows every day of the year colored by mood (mood is optional), and the top corner shows how many days in a row you've written.
 - **Month**: a photo calendar (days with photos show their cover) and a card for each entry. Tap an empty day to fill it in. Swipe the calendar, use the ‹ › buttons or the month rail to change months.
-- **Entry**: summary, mood, photos and the note body rendered by Obsidian. Page to the previous or next entry.
+- **Entry**: summary, mood, photos and the note body rendered by Obsidian. Page to the previous or next entry, and see the same date in other years.
 - **All entries**: a timeline grouped by month. Search summaries and text, or filter by photos or mood.
 - **Month covers**: pick any photo from that month as its cover, or let it use the latest entry with a photo.
 - **Quick entry**: write a one-line summary, pick a mood, add photos (tap one to make it the cover) and notes. Switch to the full Obsidian editor for longer writing.
